@@ -23,7 +23,7 @@ export async function createInvoice(input: NewInvoice): Promise<InvoiceWithItems
     // FOR UPDATE: two tills selling the last unit at the same moment can't both succeed.
     const rows = await q.all<Pick<Product, 'id' | 'name' | 'qty' | 'cost'>>(
       `SELECT id, name, qty, cost FROM products
-       WHERE deleted = 0 AND id IN (SELECT value::int FROM jsonb_array_elements_text(?::jsonb))
+       WHERE deleted = 0 AND id IN (SELECT value::int FROM jsonb_array_elements_text(?::text::jsonb))
        ORDER BY id FOR UPDATE LIMIT ${ids.length}`, JSON.stringify(ids))
     const byId = new Map(rows.map((r) => [r.id, r]))
 
@@ -66,7 +66,7 @@ export async function createInvoice(input: NewInvoice): Promise<InvoiceWithItems
     const items = JSON.stringify(lines.map((l) => ({ product_id: l.product.id, name: l.product.name, qty: l.qty, price: l.price, cost: l.product.cost, total: l.total })))
     await q.run(`
       WITH v AS (
-        SELECT product_id, name, qty, price, cost, total FROM jsonb_to_recordset(?::jsonb) AS x(product_id int, name text, qty int, price int, cost int, total int)
+        SELECT product_id, name, qty, price, cost, total FROM jsonb_to_recordset(?::text::jsonb) AS x(product_id int, name text, qty int, price int, cost int, total int)
       ), ins AS (
         INSERT INTO sales_items (invoice_id, product_id, name, qty, price, cost, total)
         SELECT ?::int, product_id, name, qty, price, cost, total FROM v
@@ -130,7 +130,7 @@ export async function cancelInvoice(id: number) {
     const back = JSON.stringify(items.filter((i) => i.product_id).map((i) => ({ product_id: i.product_id, qty: i.qty })))
     await q.run(`
       WITH per AS (
-        SELECT product_id, SUM(qty)::int AS qty FROM jsonb_to_recordset(?::jsonb) AS x(product_id int, qty int) GROUP BY product_id
+        SELECT product_id, SUM(qty)::int AS qty FROM jsonb_to_recordset(?::text::jsonb) AS x(product_id int, qty int) GROUP BY product_id
       ), stock AS (
         UPDATE products p SET qty = p.qty + per.qty FROM per WHERE p.id = per.product_id
       )

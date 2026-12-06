@@ -30,7 +30,7 @@ export async function createPurchase(input: NewPurchaseOrder): Promise<PurchaseO
     // All products in one read, all items in one write: same cost for 1 line or 100.
     const ids = [...new Set(input.items.map((i) => Math.trunc(Number(i.product_id))))]
     const rows = await q.all<Pick<Product, 'id' | 'name'>>(
-      `SELECT id, name FROM products WHERE id IN (SELECT value::int FROM jsonb_array_elements_text(?::jsonb)) LIMIT ${ids.length}`, JSON.stringify(ids))
+      `SELECT id, name FROM products WHERE id IN (SELECT value::int FROM jsonb_array_elements_text(?::text::jsonb)) LIMIT ${ids.length}`, JSON.stringify(ids))
     const byId = new Map(rows.map((r) => [r.id, r]))
     const lines = input.items.map((i) => {
       const p = byId.get(Math.trunc(Number(i.product_id)))
@@ -45,7 +45,7 @@ export async function createPurchase(input: NewPurchaseOrder): Promise<PurchaseO
     await q.run(`
       WITH ins AS (
         INSERT INTO purchase_items (order_id, product_id, name, qty, cost, total)
-        SELECT ?::int, product_id, name, qty, cost, total FROM jsonb_to_recordset(?::jsonb) AS x(product_id int, name text, qty int, cost int, total int)
+        SELECT ?::int, product_id, name, qty, cost, total FROM jsonb_to_recordset(?::text::jsonb) AS x(product_id int, name text, qty int, cost int, total int)
       )
       UPDATE purchase_orders SET number = ? WHERE id = ?`, orderId, JSON.stringify(lines), `PO-${1000 + orderId}`, orderId)
     return orderId
@@ -63,7 +63,7 @@ export async function receivePurchase(id: number, paid: number) {
     const got = JSON.stringify(po.items.map((i) => ({ id: i.id, product_id: i.product_id, qty: i.qty, cost: i.cost })))
     await q.run(`
       WITH v AS (
-        SELECT id, product_id, qty, cost FROM jsonb_to_recordset(?::jsonb) AS x(id int, product_id int, qty int, cost int)
+        SELECT id, product_id, qty, cost FROM jsonb_to_recordset(?::text::jsonb) AS x(id int, product_id int, qty int, cost int)
       ), per AS (
         SELECT product_id, SUM(qty)::int AS qty, (ARRAY_AGG(cost ORDER BY id DESC))[1] AS cost FROM v GROUP BY product_id
       ), stock AS (

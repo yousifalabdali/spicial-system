@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vite --open",
     "dev:desktop": "vite --mode desktop",
+    "dev:pg": "node scripts/dev-postgres.mjs",
     "build": "tsc --noEmit && vite build",
     "dist:mac": "npm run build && electron-builder --mac",
     "dist:win": "npm run build && electron-builder --win",
@@ -33,6 +34,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "electron": "^44.5.1",
     "electron-builder": "^26.15.3",
+    "embedded-postgres": "^19.0.0-beta.20",
     "lucide-react": "^1.49.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",

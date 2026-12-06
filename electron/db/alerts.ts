@@ -16,5 +16,5 @@ export function claimNewLowStock(): Promise<LowItem[]> {
 
 /** The email failed: try these again next time. */
 export async function releaseLowStock(ids: number[]) {
-  if (ids.length) await q.run('UPDATE products SET low_alert_sent = 0 WHERE id = ANY(?::int[])', ids)
+  if (ids.length) await q.run('UPDATE products SET low_alert_sent = 0 WHERE id IN (SELECT value::int FROM jsonb_array_elements_text(?::text::jsonb))', JSON.stringify(ids))
 }
