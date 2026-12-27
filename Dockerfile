@@ -15,8 +15,11 @@ COPY package.json package-lock.json ./
 ARG VITE_API_URL
 ENV VITE_API_URL=$VITE_API_URL
 RUN npm run build
-RUN npm ci  && npm cache clean --force
+RUN npm ci --omit=dev && npm cache clean --force
 ENV NODE_ENV=production ELECTRON_SKIP_BINARY_DOWNLOAD=1 DATA_DIR=/data PORT=3000
+ARG VITE_API_URL
+ENV VITE_API_URL=$VITE_API_URL
+RUN npm run build
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/dist-server ./dist-server
 RUN mkdir -p /data && chown node:node /data
