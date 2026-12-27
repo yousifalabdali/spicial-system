@@ -93,6 +93,15 @@ export interface NewInvoice {
   notes: string | null
 }
 
+export interface InvoiceUpdate {
+  customer_id: number | null
+  channel: Channel
+  items: { product_id: number | null; name?: string; qty: number; price: number }[]
+  discount: number
+  due_date: string | null
+  notes: string | null
+}
+
 export interface PurchaseItem {
   id: number
   order_id: number

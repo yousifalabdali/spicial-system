@@ -2,7 +2,9 @@
 import { getSettings } from './index'
 import { q, tx } from './sql'
 import { C, MAX } from './columns'
-import type { Invoice, InvoiceItem, InvoiceStatus, InvoiceWithItems, NewInvoice, Product } from '../../shared/types'
+import type { Invoice, InvoiceItem, InvoiceStatus, InvoiceUpdate, InvoiceWithItems, NewInvoice, Product } from '../../shared/types'
+
+const MAX_DB_INT = 2_147_483_647
 
 function statusFor(total: number, paid: number): InvoiceStatus {
   if (paid >= total) return 'paid'
@@ -116,6 +118,143 @@ export async function payInvoice(id: number, amount: number) {
     const paid = inv.paid + pay
     await q.run('UPDATE sales_invoices SET paid = ?, status = ? WHERE id = ?', paid, statusFor(inv.total, paid), id)
     await q.run("INSERT INTO treasury (type, category, amount, description, ref) VALUES ('in', 'collection', ?, ?, ?)", pay, `تحصيل من ${inv.customer_name} - ${inv.number}`, inv.number)
+  })
+  return getInvoice(id)
+}
+
+export async function updateInvoice(id: number, input: InvoiceUpdate): Promise<InvoiceWithItems> {
+  if (!input.items?.length) throw new Error('الفاتورة لا يمكن أن تكون فارغة')
+  if (input.items.length > MAX.items) throw new Error('عدد أصناف الفاتورة أكبر من الحد المسموح')
+  if (!['retail', 'wholesale', 'distribution'].includes(input.channel)) throw new Error('نوع البيع غير صحيح')
+
+  const wanted = input.items.map((item) => {
+    const qty = Number(item.qty)
+    const price = Number(item.price)
+    if (!Number.isSafeInteger(qty) || qty <= 0 || qty > MAX_DB_INT) throw new Error('كمية غير صحيحة في الفاتورة')
+    if (!Number.isSafeInteger(price) || price < 0 || price > MAX_DB_INT) throw new Error('سعر غير صحيح في الفاتورة')
+    if (item.product_id !== null && (!Number.isSafeInteger(item.product_id) || item.product_id <= 0)) throw new Error('الصنف غير صحيح')
+    return { product_id: item.product_id, name: item.name?.trim() ?? '', qty, price }
+  })
+
+  await tx(async () => {
+    const inv = await q.one<Invoice>(`SELECT ${C.invoice()} FROM sales_invoices WHERE id = ? FOR UPDATE`, id)
+    if (!inv) throw new Error('الفاتورة غير موجودة')
+    if (inv.status === 'cancelled') throw new Error('لا يمكن تعديل فاتورة ملغاة')
+
+    const oldItems = await q.all<InvoiceItem>(
+      `SELECT ${C.salesItem()} FROM sales_items WHERE invoice_id = ? ORDER BY id LIMIT ${MAX.items + 1}`, id)
+    if (oldItems.length > MAX.items) throw new Error('عدد أصناف الفاتورة أكبر من الحد المسموح لتعديلها')
+
+    const oldNullNames = new Map<string, number>()
+    for (const item of oldItems) {
+      if (item.product_id === null) oldNullNames.set(item.name, (oldNullNames.get(item.name) ?? 0) + 1)
+    }
+    for (const item of wanted) {
+      if (item.product_id === null) {
+        const remaining = oldNullNames.get(item.name) ?? 0
+        if (!item.name || remaining === 0) throw new Error('لا يمكن إضافة صنف غير مرتبط بالمخزون')
+        oldNullNames.set(item.name, remaining - 1)
+      }
+    }
+
+    const oldQty = new Map<number, number>()
+    for (const item of oldItems) {
+      if (item.product_id !== null) oldQty.set(item.product_id, (oldQty.get(item.product_id) ?? 0) + item.qty)
+    }
+    const ids = [...new Set([
+      ...oldQty.keys(),
+      ...wanted.flatMap((item) => item.product_id === null ? [] : [item.product_id]),
+    ])].sort((a, b) => a - b)
+    const products = ids.length
+      ? await q.all<Pick<Product, 'id' | 'name' | 'qty' | 'cost'> & { deleted: number }>(
+        `SELECT id, name, qty, cost, deleted FROM products WHERE id IN (SELECT value::int FROM jsonb_array_elements_text(?::text::jsonb)) ORDER BY id FOR UPDATE`,
+        JSON.stringify(ids))
+      : []
+    const byId = new Map(products.map((product) => [product.id, product]))
+    const originalProductIds = new Set(oldQty.keys())
+    const newQty = new Map<number, number>()
+    const oldCost = new Map<number, number>()
+    for (const item of oldItems) {
+      if (item.product_id !== null && !oldCost.has(item.product_id)) oldCost.set(item.product_id, item.cost)
+    }
+    const lines = wanted.map((item) => {
+      if (item.product_id === null) {
+        const old = oldItems.find((line) => line.product_id === null && line.name === item.name)
+        if (!old) throw new Error('الصنف غير موجود')
+        return { ...item, name: old.name, cost: old.cost, total: item.qty * item.price }
+      }
+      const product = byId.get(item.product_id)
+      if (!product || (product.deleted && !originalProductIds.has(item.product_id))) throw new Error('صنف غير موجود أو محذوف')
+      newQty.set(item.product_id, (newQty.get(item.product_id) ?? 0) + item.qty)
+      return {
+        ...item,
+        name: product.name,
+        cost: oldCost.get(item.product_id) ?? product.cost,
+        total: item.qty * item.price,
+      }
+    })
+
+    const changes: { product_id: number; change: number }[] = []
+    for (const productId of ids) {
+      const product = byId.get(productId)
+      if (!product) throw new Error('الصنف غير موجود')
+      const change = (oldQty.get(productId) ?? 0) - (newQty.get(productId) ?? 0)
+      if (product.qty + change < 0 || product.qty + change > MAX_DB_INT) {
+        throw new Error(`الكمية المتوفرة من «${product.name}» لا تكفي للتعديل`)
+      }
+      if (change) changes.push({ product_id: productId, change })
+    }
+
+    const subtotal = lines.reduce((sum, item) => sum + item.total, 0)
+    if (!Number.isSafeInteger(subtotal) || subtotal > MAX_DB_INT || lines.some((item) => item.total > MAX_DB_INT)) {
+      throw new Error('إجمالي الفاتورة غير صحيح')
+    }
+    const discount = Number(input.discount)
+    if (!Number.isSafeInteger(discount) || discount < 0 || discount > MAX_DB_INT) throw new Error('الخصم غير صحيح')
+    const appliedDiscount = Math.min(discount, subtotal)
+    const vat = Math.round(((subtotal - appliedDiscount) * inv.vat_rate) / 100)
+    const total = subtotal - appliedDiscount + vat
+    if (!Number.isSafeInteger(total) || vat > MAX_DB_INT || total > MAX_DB_INT) throw new Error('إجمالي الفاتورة غير صحيح')
+    if (total < inv.paid) throw new Error('لا يمكن أن يصبح إجمالي الفاتورة أقل من المبلغ المدفوع')
+
+    let customerName = 'عميل نقدي'
+    if (input.customer_id !== null) {
+      if (!Number.isSafeInteger(input.customer_id) || input.customer_id <= 0) throw new Error('العميل غير صحيح')
+      const customer = await q.one<{ name: string }>('SELECT name FROM customers WHERE id = ? LIMIT 1', input.customer_id)
+      if (!customer) throw new Error('العميل غير موجود')
+      customerName = customer.name
+    }
+    if (total > inv.paid && input.customer_id === null) throw new Error('المبلغ المتبقي يتطلب اختيار عميل')
+    if (input.due_date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(input.due_date)) throw new Error('تاريخ الاستحقاق غير صحيح')
+
+    await q.run(`
+      WITH delta AS (
+        SELECT product_id, change FROM jsonb_to_recordset(?::text::jsonb) AS x(product_id int, change int)
+      ), updated AS (
+        UPDATE products p SET qty = p.qty + delta.change
+        FROM delta WHERE p.id = delta.product_id
+        RETURNING p.id
+      )
+      INSERT INTO stock_moves (product_id, change, reason, ref)
+      SELECT delta.product_id, delta.change, 'sale_edit', ?::text
+      FROM delta JOIN updated ON updated.id = delta.product_id`,
+      JSON.stringify(changes), inv.number)
+    await q.run('DELETE FROM sales_items WHERE invoice_id = ?', id)
+    const itemJson = JSON.stringify(lines.map((item) => ({
+      product_id: item.product_id, name: item.name, qty: item.qty, price: item.price, cost: item.cost, total: item.total,
+    })))
+    await q.run(`
+      INSERT INTO sales_items (invoice_id, product_id, name, qty, price, cost, total)
+      SELECT ?::int, product_id, name, qty, price, cost, total
+      FROM jsonb_to_recordset(?::text::jsonb) AS x(product_id int, name text, qty int, price int, cost int, total int)`,
+      id, itemJson)
+    await q.run(`
+      UPDATE sales_invoices
+      SET customer_id = ?, customer_name = ?, channel = ?, subtotal = ?, discount = ?, vat = ?, total = ?,
+          status = ?, due_date = ?, notes = ?
+      WHERE id = ?`,
+      input.customer_id, customerName, input.channel, subtotal, appliedDiscount, vat, total,
+      statusFor(total, inv.paid), input.due_date || null, input.notes?.trim() || null, id)
   })
   return getInvoice(id)
 }

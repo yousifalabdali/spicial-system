@@ -118,7 +118,7 @@ const RULES: Record<string, Rule> = {
   labelHtml: ['inventory', 'sales'],
 
   listCustomers: ['sales'], saveCustomer: ['sales'], deleteCustomer: ['sales'],
-  createInvoice: ['sales'], getInvoice: ['sales'], listInvoices: ['sales'], payInvoice: ['sales'],
+  createInvoice: ['sales'], getInvoice: ['sales'], listInvoices: ['sales'], payInvoice: ['sales'], updateInvoice: ['sales'],
   invoiceHtml: ['sales'],
   cancelInvoice: ['invoices_cancel'],
 
