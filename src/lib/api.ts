@@ -3,6 +3,7 @@
 import type { Handlers } from '../../electron/api'
 import type { DesktopBridge } from '../../shared/desktop'
 import { webPlatform } from './webPlatform'
+type Result = { ok: true; data: unknown } | { ok: false; error: string; status?: number }
 
 type Async<T> = { [K in keyof T]: T[K] extends (...a: infer A) => infer R ? (...args: A) => Promise<Awaited<R>> : never }
 type Api = Async<Handlers> & Async<typeof webPlatform>
@@ -19,13 +20,13 @@ export const isDesktop = typeof window !== 'undefined' && !!window.desktop
 /** Fired when the server says the login is gone (expired, account stopped). The auth provider listens. */
 export const SESSION_LOST = 'session-lost'
 
-type Result = { ok: true; data: unknown } | { ok: false; error: string; status?: number }
+const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
 async function call(name: string, args: unknown[]): Promise<Result> {
   try {
-    const r = await fetch(`api/${name}`, {
+    const r = await fetch(`${API_URL}/api/${name}`, {
       method: 'POST',
-      credentials: 'same-origin',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ args }),
       signal: AbortSignal.timeout(30_000),
@@ -42,6 +43,7 @@ async function call(name: string, args: unknown[]): Promise<Result> {
     return { ok: false, error: 'تعذّر الاتصال بالخادم. تحقق من الإنترنت' }
   }
 }
+
 
 export const api = new Proxy({} as Api, {
   get: (_t, name: string) => async (...args: unknown[]) => {
