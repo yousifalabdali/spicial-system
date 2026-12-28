@@ -1,13 +1,14 @@
 // Products, customers and suppliers.
 import { q, tx } from './sql'
+import { C, MAX } from './columns'
 import type { Customer, PartyInput, Product, ProductInput, Supplier } from '../../shared/types'
 
 // Lists never carry the photo itself (it can be tens of KB): has_image says whether to fetch it.
-const COLS = 'id, name, code, category, unit, cost, price, qty, min_qty, created_at, (image IS NOT NULL)::int AS has_image'
+const COLS = 'id, name, code, category, unit, cost, price, wholesale_price, qty, min_qty, created_at, (image IS NOT NULL)::int AS has_image'
 const MAX_IMAGE = 400_000 // characters of data URL (~300 KB of image)
 
 export async function listProducts(): Promise<Product[]> {
-  return q.all<Product>(`SELECT ${COLS} FROM products WHERE deleted = 0 ORDER BY name`)
+  return q.all<Product>(`SELECT ${COLS} FROM products WHERE deleted = 0 ORDER BY name LIMIT ${MAX.products}`)
 }
 
 export async function getProduct(id: number): Promise<Product> {
@@ -22,7 +23,7 @@ export async function getProductByCode(code: string): Promise<Product | null> {
 
 /** Products at or under their alert level, lowest first (for the bell and notifications). */
 export async function lowStockItems(): Promise<{ id: number; name: string; qty: number; min_qty: number; unit: string }[]> {
-  return q.all('SELECT id, name, qty, min_qty, unit FROM products WHERE deleted = 0 AND qty <= min_qty ORDER BY qty - min_qty, name')
+  return q.all(`SELECT id, name, qty, min_qty, unit FROM products WHERE deleted = 0 AND qty <= min_qty ORDER BY qty - min_qty, name LIMIT ${MAX.lowStock}`)
 }
 
 export async function getProductImage(id: number): Promise<string | null> {
@@ -33,7 +34,7 @@ export async function getProductImage(id: number): Promise<string | null> {
 export async function productImages(ids: (number | null)[]): Promise<Record<number, string>> {
   const wanted = [...new Set(ids.filter((id): id is number => !!id))]
   if (!wanted.length) return {}
-  const rows = await q.all<{ id: number; image: string }>(`SELECT id, image FROM products WHERE image IS NOT NULL AND id IN (${wanted.map(() => '?').join(',')})`, ...wanted)
+  const rows = await q.all<{ id: number; image: string }>(`SELECT id, image FROM products WHERE image IS NOT NULL AND id IN (${wanted.map(() => '?').join(',')}) LIMIT ${wanted.length}`, ...wanted)
   return Object.fromEntries(rows.map((r) => [r.id, r.image]))
 }
 
@@ -52,6 +53,7 @@ function cleanProduct(p: ProductInput) {
     unit: p.unit?.trim() || 'حبة',
     cost: Math.round(p.cost) || 0,
     price: Math.round(p.price) || 0,
+    wholesale_price: Math.round(p.wholesale_price) || 0,
     qty: Math.round(p.qty) || 0,
     min_qty: Math.round(p.min_qty) || 0,
   }
@@ -70,14 +72,14 @@ export async function saveProduct(input: ProductInput & { id?: number }): Promis
     if (input.id) {
       const before = await q.one<{ qty: number }>('SELECT qty FROM products WHERE id = ? FOR UPDATE', input.id)
       if (!before) throw new Error('الصنف غير موجود')
-      await q.run('UPDATE products SET name = ?, code = ?, category = ?, unit = ?, cost = ?, price = ?, qty = ?, min_qty = ? WHERE id = ?',
-        p.name, p.code, p.category, p.unit, p.cost, p.price, p.qty, p.min_qty, input.id)
+      await q.run('UPDATE products SET name = ?, code = ?, category = ?, unit = ?, cost = ?, price = ?, wholesale_price = ?, qty = ?, min_qty = ? WHERE id = ?',
+        p.name, p.code, p.category, p.unit, p.cost, p.price, p.wholesale_price, p.qty, p.min_qty, input.id)
       if (before.qty !== p.qty) await q.run("INSERT INTO stock_moves (product_id, change, reason) VALUES (?, ?, 'adjust')", input.id, p.qty - before.qty)
       if (input.image !== undefined) await q.run('UPDATE products SET image = ? WHERE id = ?', input.image, input.id)
       return input.id
     }
-    const newId = await q.insert('INSERT INTO products (name, code, category, unit, cost, price, qty, min_qty, image) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      p.name, p.code, p.category, p.unit, p.cost, p.price, p.qty, p.min_qty, input.image || null)
+    const newId = await q.insert('INSERT INTO products (name, code, category, unit, cost, price, wholesale_price, qty, min_qty, image) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      p.name, p.code, p.category, p.unit, p.cost, p.price, p.wholesale_price, p.qty, p.min_qty, input.image || null)
     if (p.qty) await q.run("INSERT INTO stock_moves (product_id, change, reason) VALUES (?, ?, 'opening')", newId, p.qty)
     return newId
   })
@@ -91,14 +93,14 @@ export async function deleteProduct(id: number) {
 
 export async function listCustomers(): Promise<Customer[]> {
   return q.all<Customer>(`
-    SELECT c.*, COALESCE((SELECT SUM(total - paid) FROM sales_invoices s WHERE s.customer_id = c.id AND s.status IN ('unpaid','partial')), 0) AS balance
-    FROM customers c ORDER BY c.name`)
+    SELECT ${C.party('c')}, COALESCE((SELECT SUM(total - paid) FROM sales_invoices s WHERE s.customer_id = c.id AND s.status IN ('unpaid','partial')), 0) AS balance
+    FROM customers c ORDER BY c.name LIMIT ${MAX.parties}`)
 }
 
 export async function listSuppliers(): Promise<Supplier[]> {
   return q.all<Supplier>(`
-    SELECT s.*, COALESCE((SELECT SUM(total - paid) FROM purchase_orders p WHERE p.supplier_id = s.id AND p.status = 'received'), 0) AS balance
-    FROM suppliers s ORDER BY s.name`)
+    SELECT ${C.party('s')}, COALESCE((SELECT SUM(total - paid) FROM purchase_orders p WHERE p.supplier_id = s.id AND p.status = 'received'), 0) AS balance
+    FROM suppliers s ORDER BY s.name LIMIT ${MAX.parties}`)
 }
 
 async function saveParty(table: 'customers' | 'suppliers', input: PartyInput & { id?: number }) {

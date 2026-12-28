@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Search, Trash2, Plus, Minus, Save, Printer, Pencil, UserPlus, ScanBarcode, ShoppingBag } from 'lucide-react'
+import { Search, Trash2, Plus, Minus, Save, Printer, Pencil, UserPlus, ScanBarcode, ShoppingBag, MessageCircle } from 'lucide-react'
 import { api } from '../lib/api'
 import { useLoad } from '../lib/hooks'
 import { useScanner } from '../lib/scanner'
@@ -11,6 +11,7 @@ import { CHANNEL_LABEL, INVOICE_STATUS, METHOD_LABEL } from '../lib/labels'
 import { Button, Field, IconButton, Input, Money, MoneyInput, Panel, Select, Table, Tabs, useAction, useToast } from '../components/ui'
 import { InvoiceModal } from '../components/InvoiceModal'
 import { PartyModal } from '../components/PartyModal'
+import { invoiceMessage, openWhatsApp, reserveWindow, waLink, waNumber } from '../lib/whatsapp'
 import type { Channel, Customer, PaymentMethod, Product } from '../../shared/types'
 
 type Tab = 'pos' | 'invoices' | 'customers'
@@ -54,6 +55,9 @@ function Pos() {
   const [paid, setPaid] = useState(0)
   const [newCustomer, setNewCustomer] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [waPhone, setWaPhone] = useState('')
+  const [sendWa, setSendWa] = useState(() => { try { return localStorage.getItem('pos.sendWa') !== '0' } catch { return true } })
+  const toggleWa = (on: boolean) => { setSendWa(on); try { localStorage.setItem('pos.sendWa', on ? '1' : '0') } catch { /* private mode */ } }
   const searchRef = useRef<HTMLInputElement>(null)
 
   const filtered = useMemo(() => {
@@ -63,11 +67,18 @@ function Pos() {
     return list.filter((p) => p.name.toLowerCase().includes(q) || p.code?.toLowerCase().includes(q) || p.category?.toLowerCase().includes(q))
   }, [products.data, search])
 
+  // Wholesale sales use the product's wholesale price when one is set.
+  const priceFor = (p: Product, ch: Channel) => (ch === 'wholesale' && p.wholesale_price > 0 ? p.wholesale_price : p.price)
+  const changeChannel = (ch: Channel) => {
+    setChannel(ch)
+    setCart((c) => c.map((l) => ({ ...l, price: priceFor(l.product, ch) })))
+  }
+
   const add = (p: Product) => {
     setCart((c) => {
       const line = c.find((l) => l.product.id === p.id)
       if (line) return c.map((l) => (l === line ? { ...l, qty: Math.min(l.qty + 1, p.qty) } : l))
-      return [...c, { product: p, qty: 1, price: p.price }]
+      return [...c, { product: p, qty: 1, price: priceFor(p, channel) }]
     })
     setFlash((f) => ({ id: p.id, n: (f?.n ?? 0) + 1 }))
     setSearch('')
@@ -99,12 +110,15 @@ function Pos() {
   const totals = calcTotals(subtotal, discount, vatRate)
 
   const reset = () => {
-    setCart([]); setDiscount(0); setPaid(0); setCustomerId(null); setMethod('cash'); setChannel('retail')
+    setCart([]); setDiscount(0); setPaid(0); setCustomerId(null); setWaPhone(''); setMethod('cash'); setChannel('retail')
     products.reload(); customers.reload()
     searchRef.current?.focus()
   }
 
+  const waTo = sendWa ? waNumber(waPhone) : null
+
   const save = async (print: boolean) => {
+    const waWindow = waTo ? reserveWindow() : null
     setSaving(true)
     const inv = await run(() => api.createInvoice({
       customer_id: customerId,
@@ -117,14 +131,16 @@ function Pos() {
       notes: null,
     }), 'تم حفظ الفاتورة')
     setSaving(false)
-    if (!inv) return
+    if (!inv) { waWindow?.close(); return }
+    if (waTo && settings.data) openWhatsApp(waLink(waTo, invoiceMessage(inv, settings.data)), waWindow)
+    else waWindow?.close()
     window.dispatchEvent(new Event(STOCK_CHANGED))
     reset()
     if (print) run(() => api.printInvoice(inv.id))
   }
 
   return (
-    <div className="grid grid-cols-[1fr_440px] gap-4">
+    <div className="grid grid-cols-1 lg:grid-cols-[1fr_440px] gap-4">
       <Panel title="الأصناف">
         <div className="mb-3 flex items-center gap-2 rounded-xl bg-indigo-50 px-3 py-2 text-sm text-indigo-700">
           <ScanBarcode size={18} className="shrink-0" />
@@ -141,7 +157,7 @@ function Pos() {
               if (pick) add(pick)
             }} />
         </div>
-        <div className="grid max-h-[calc(100vh-300px)] grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-3 overflow-auto p-0.5 pl-1">
+        <div className="grid max-h-[60vh] lg:max-h-[calc(100vh-300px)] grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-3 overflow-auto p-0.5 pl-1">
           {filtered.map((p) => (
             <button key={p.id} onClick={() => add(p)} disabled={p.qty <= 0}
               className="group overflow-hidden rounded-xl border border-line bg-white text-right transition hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md hover:shadow-indigo-500/10 disabled:translate-y-0 disabled:opacity-40 disabled:shadow-none">
@@ -149,7 +165,7 @@ function Pos() {
               <div className="p-3">
                 <div className="line-clamp-2 min-h-10 text-sm font-semibold">{p.name}</div>
                 <div className="mt-2 flex items-end justify-between">
-                  <span className="num rounded-lg bg-indigo-50 px-2 py-0.5 font-bold text-accent">{fmt(p.price)}</span>
+                  <span className="num rounded-lg bg-indigo-50 px-2 py-0.5 font-bold text-accent">{fmt(priceFor(p, channel))}</span>
                   <span className={`text-xs ${p.qty <= p.min_qty ? 'font-semibold text-amber-600' : 'text-muted'}`}>متوفر <span className="num">{p.qty}</span></span>
                 </div>
               </div>
@@ -160,10 +176,14 @@ function Pos() {
       </Panel>
 
       <Panel title="الفاتورة" className="flex flex-col">
-        <div className="mb-3 grid grid-cols-2 gap-2">
+        <div className="mb-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
           <Field label="العميل">
             <div className="flex gap-1">
-              <Select value={customerId ?? ''} onChange={(e) => setCustomerId(e.target.value ? Number(e.target.value) : null)}>
+              <Select value={customerId ?? ''} onChange={(e) => {
+                const id = e.target.value ? Number(e.target.value) : null
+                setCustomerId(id)
+                setWaPhone(customers.data?.find((c) => c.id === id)?.phone ?? '')
+              }}>
                 <option value="">عميل نقدي</option>
                 {customers.data?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </Select>
@@ -171,13 +191,13 @@ function Pos() {
             </div>
           </Field>
           <Field label="نوع البيع">
-            <Select value={channel} onChange={(e) => setChannel(e.target.value as Channel)}>
+            <Select value={channel} onChange={(e) => changeChannel(e.target.value as Channel)}>
               {Object.entries(CHANNEL_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </Select>
           </Field>
         </div>
 
-        <div className="max-h-[calc(100vh-560px)] min-h-32 overflow-auto rounded-xl border border-line">
+        <div className="lg:max-h-[calc(100vh-560px)] min-h-32 overflow-auto rounded-xl border border-line">
           {cart.length === 0 && (
             <div className="flex flex-col items-center gap-2 py-8 text-sm text-muted">
               <ShoppingBag size={30} className="text-slate-300" />
@@ -206,7 +226,7 @@ function Pos() {
           ))}
         </div>
 
-        <div className="mt-3 grid grid-cols-2 gap-2">
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
           <Field label={`الخصم (${CURRENCY})`}>
             <MoneyInput value={discount} onChange={setDiscount} />
           </Field>
@@ -222,6 +242,16 @@ function Pos() {
           )}
         </div>
 
+        <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-100 bg-emerald-50/50 px-3 py-2">
+          <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-sm font-semibold text-emerald-700">
+            <input type="checkbox" className="accent-emerald-600" checked={sendWa} onChange={(e) => toggleWa(e.target.checked)} />
+            <MessageCircle size={17} /> واتساب
+          </label>
+          <Input className="num !py-1.5 text-left" dir="ltr" placeholder="رقم العميل مثل 91234567" value={waPhone} disabled={!sendWa}
+            onChange={(e) => setWaPhone(e.target.value)} />
+        </div>
+        {sendWa && waPhone.trim() !== '' && !waTo && <p className="mt-1 text-xs text-rose-600">رقم الهاتف غير صحيح</p>}
+
         <div className="mt-3 space-y-1 rounded-xl bg-slate-50 p-3 text-sm">
           <div className="flex justify-between text-muted"><span>المجموع</span><Money v={subtotal} className="text-ink" /></div>
           {totals.discount > 0 && <div className="flex justify-between text-muted"><span>الخصم</span><Money v={-totals.discount} className="text-ink" /></div>}
@@ -231,7 +261,7 @@ function Pos() {
           </div>
         </div>
 
-        <div className="mt-3 grid grid-cols-2 gap-2">
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
           <Button variant="success" className="py-3 text-base" disabled={!cart.length || saving} onClick={() => save(true)}><Printer size={18} /> حفظ وطباعة</Button>
           <Button className="py-3 text-base" disabled={!cart.length || saving} onClick={() => save(false)}><Save size={18} /> حفظ</Button>
         </div>
@@ -244,6 +274,7 @@ function Pos() {
           setNewCustomer(false)
           customers.reload()
           setCustomerId(id)
+          setWaPhone(p.phone ?? '')
         }} />
     </div>
   )
@@ -260,7 +291,7 @@ function Invoices({ initialStatus, openId }: { initialStatus: string; openId: nu
 
   return (
     <Panel>
-      <div className="mb-3 grid grid-cols-[2fr_1fr_1fr_1fr] gap-2 pt-4">
+      <div className="mb-3 grid grid-cols-1 lg:grid-cols-[2fr_1fr_1fr_1fr] gap-2 pt-4">
         <Field label="بحث"><Input placeholder="رقم الفاتورة أو اسم العميل" value={filter.search} onChange={set('search')} /></Field>
         <Field label="من تاريخ"><Input type="date" value={filter.from} onChange={set('from')} /></Field>
         <Field label="إلى تاريخ"><Input type="date" value={filter.to} onChange={set('to')} /></Field>

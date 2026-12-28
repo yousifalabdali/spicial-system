@@ -1,34 +1,36 @@
 import { useNavigate } from 'react-router-dom'
 import { Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { BarChart3, Wallet, PieChart as PieIcon, User, Package, Banknote, ShoppingCart, AlertTriangle, AlertCircle, Info, ChevronLeft, PackagePlus, Barcode, ScanBarcode } from 'lucide-react'
+import { BarChart3, Wallet, PieChart as PieIcon, User, Package, Banknote, ShoppingCart, AlertTriangle, AlertCircle, Info, ChevronLeft, PackagePlus, Barcode, ScanBarcode, FileText, UserPlus, Truck, ClipboardList, Landmark, CreditCard, Settings, ShieldCheck, DatabaseBackup, PackageSearch, MessageCircle } from 'lucide-react'
 import { api } from '../lib/api'
 import { useLoad } from '../lib/hooks'
 import { fmt, fmtShort } from '../lib/money'
 import { CHANNEL_LABEL, INVOICE_STATUS } from '../lib/labels'
 import { Money, Panel, StatCard, Table, TONE, type Tone } from '../components/ui'
 import { useAuth } from '../lib/auth'
+import { CustomizeHome, LowStockList, QuickProductSearch, useHomeLayout } from '../components/HomeWidgets'
 import type { Permission } from '../../shared/auth'
 import type { Channel } from '../../shared/types'
 
 const CHANNEL_COLOR: Record<Channel, string> = { retail: '#6366f1', wholesale: '#14b8a6', distribution: '#f59e0b' }
 
 export default function Dashboard() {
-  const { data: d } = useLoad(() => api.dashboard())
+  const { data: d, error } = useLoad(() => api.dashboard())
   const navigate = useNavigate()
-  const { can } = useAuth()
-  if (!d) return null
+  const { can, isManager, user } = useAuth()
+  const layout = useHomeLayout(user?.id)
 
-  const channelTotal = d.channels.reduce((s, c) => s + c.total, 0)
+  // The controls show right away; the numbers fill in when they arrive.
+  const channelTotal = (d?.channels ?? []).reduce((s, c) => s + c.total, 0)
   const pie = (['retail', 'wholesale', 'distribution'] as Channel[]).map((ch) => {
-    const total = d.channels.find((c) => c.channel === ch)?.total ?? 0
+    const total = d?.channels.find((c) => c.channel === ch)?.total ?? 0
     return { ch, total, pct: channelTotal ? Math.round((total / channelTotal) * 100) : 0 }
   })
 
   const alerts: { label: string; count: number; icon: React.ReactNode; tone: Tone; to: string }[] = [
-    { label: 'منتجات منخفضة المخزون', count: d.alerts.lowStock, icon: <AlertTriangle size={18} />, tone: 'amber', to: '/inventory?low=1' },
-    { label: 'فواتير مستحقة الدفع', count: d.alerts.dueInvoices, icon: <AlertCircle size={18} />, tone: 'rose', to: '/sales?tab=invoices&status=due' },
-    { label: 'أوامر شراء متأخرة', count: d.alerts.latePurchases, icon: <AlertCircle size={18} />, tone: 'rose', to: '/suppliers?tab=orders' },
-    { label: 'شيكات قريبة من الاستحقاق', count: d.alerts.dueCheques, icon: <Info size={18} />, tone: 'sky', to: '/treasury?tab=cheques' },
+    { label: 'منتجات منخفضة المخزون', count: d?.alerts.lowStock ?? 0, icon: <AlertTriangle size={18} />, tone: 'amber', to: '/inventory?low=1' },
+    { label: 'فواتير مستحقة الدفع', count: d?.alerts.dueInvoices ?? 0, icon: <AlertCircle size={18} />, tone: 'rose', to: '/sales?tab=invoices&status=due' },
+    { label: 'أوامر شراء متأخرة', count: d?.alerts.latePurchases ?? 0, icon: <AlertCircle size={18} />, tone: 'rose', to: '/suppliers?tab=orders' },
+    { label: 'شيكات قريبة من الاستحقاق', count: d?.alerts.dueCheques ?? 0, icon: <Info size={18} />, tone: 'sky', to: '/treasury?tab=cheques' },
   ]
 
   const quick: { label: string; hint: string; icon: React.ReactNode; to: string; cls: string; perm: Permission }[] = [
@@ -38,27 +40,77 @@ export default function Dashboard() {
     { label: 'التقارير', hint: 'المبيعات والأرباح', icon: <BarChart3 size={22} />, to: '/reports', perm: 'reports', cls: 'from-sky-500 to-blue-600 shadow-sky-500/30' },
   ]
 
+  // Every screen and common task, one click from home. Only what this account may open is shown.
+  const controls: { label: string; icon: React.ReactNode; to: string; tone: Tone; show: boolean }[] = [
+    { label: 'الفواتير', icon: <FileText size={20} />, to: '/sales?tab=invoices', tone: 'indigo', show: can('sales') },
+    { label: 'فواتير مستحقة', icon: <AlertCircle size={20} />, to: '/sales?tab=invoices&status=due', tone: 'rose', show: can('sales') },
+    { label: 'العملاء', icon: <UserPlus size={20} />, to: '/sales?tab=customers', tone: 'sky', show: can('sales') },
+    { label: 'المخزون', icon: <PackageSearch size={20} />, to: '/inventory', tone: 'teal', show: can('inventory') },
+    { label: 'نواقص المخزون', icon: <AlertTriangle size={20} />, to: '/inventory?low=1', tone: 'amber', show: can('inventory') },
+    { label: 'الموردين', icon: <Truck size={20} />, to: '/suppliers', tone: 'violet', show: can('suppliers') },
+    { label: 'أوامر الشراء', icon: <ClipboardList size={20} />, to: '/suppliers?tab=orders', tone: 'slate', show: can('suppliers') },
+    { label: 'الخزينة', icon: <Landmark size={20} />, to: '/treasury', tone: 'emerald', show: can('treasury') },
+    { label: 'الشيكات', icon: <CreditCard size={20} />, to: '/treasury?tab=cheques', tone: 'sky', show: can('treasury') },
+    { label: 'الإعدادات', icon: <Settings size={20} />, to: '/settings', tone: 'slate', show: can('settings') },
+    { label: 'المستخدمين والصلاحيات', icon: <ShieldCheck size={20} />, to: '/admin', tone: 'indigo', show: isManager },
+    { label: 'النسخ الاحتياطي', icon: <DatabaseBackup size={20} />, to: '/admin', tone: 'teal', show: isManager },
+  ]
+
   return (
     <div className="mx-auto flex max-w-[1400px] flex-col gap-5">
-      <div className="grid grid-cols-4 gap-4">
+      <div className="-mb-2 flex justify-end"><CustomizeHome layout={layout} /></div>
+      {layout.show('quick') && <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {quick.filter((q) => can(q.perm)).map((q) => (
           <button key={q.label} onClick={() => navigate(q.to)}
-            className={`flex items-center gap-3 rounded-2xl bg-gradient-to-br p-4 text-right text-white shadow-lg transition hover:-translate-y-0.5 ${q.cls}`}>
+            className={`flex items-center gap-3 rounded-2xl bg-gradient-to-br p-3 sm:p-4 text-right text-white shadow-lg transition hover:-translate-y-0.5 ${q.cls}`}>
             <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-white/20">{q.icon}</span>
             <span>
               <span className="block font-bold">{q.label}</span>
-              <span className="block text-xs text-white/80">{q.hint}</span>
+              <span className="hidden text-xs text-white/80 sm:block">{q.hint}</span>
             </span>
           </button>
         ))}
-      </div>
+      </div>}
+
+      {layout.show('controls') && controls.some((c) => c.show) && (
+        <Panel title="لوحة التحكم">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(100px,1fr))] gap-2 sm:grid-cols-[repeat(auto-fill,minmax(130px,1fr))] sm:gap-3">
+            {controls.filter((c) => c.show).map((c) => (
+              <button key={c.label} onClick={() => navigate(c.to)}
+                className="flex flex-col items-center gap-2 rounded-xl border border-line px-2 py-3 text-center text-sm font-semibold transition hover:-translate-y-0.5 hover:border-indigo-200 hover:bg-indigo-50/40">
+                <span className={`grid h-10 w-10 place-items-center rounded-xl ${TONE[c.tone]}`}>{c.icon}</span>
+                {c.label}
+              </button>
+            ))}
+          </div>
+          {can('sales') && (
+            <p className="mt-3 flex items-center gap-1.5 text-xs text-muted">
+              <MessageCircle size={14} className="text-emerald-600" /> عند البيع تُرسل الفاتورة لواتساب العميل تلقائياً إذا كُتب رقمه في شاشة البيع.
+            </p>
+          )}
+        </Panel>
+      )}
+
+      {(layout.show('search') || layout.show('lowStock')) && (can('sales') || can('inventory')) && (
+        <div className="grid grid-cols-1 lg:grid-cols-[1.45fr_1fr] gap-5">
+          {layout.show('search') && <QuickProductSearch canSell={can('sales')} canEdit={can('inventory')} />}
+          {layout.show('lowStock') && <LowStockList canEdit={can('inventory')} />}
+        </div>
+      )}
 
       <div className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-4 py-2.5 text-sm text-indigo-700">
         <ScanBarcode size={18} className="shrink-0" />
         امسح أي منتج بقارئ الباركود من أي شاشة لعرضه وطباعة ملصقه. وفي شاشة البيع يُضاف للفاتورة مباشرة.
       </div>
 
-      <div className="grid grid-cols-4 gap-4">
+      {!d && (layout.show('stats') || layout.show('latest') || layout.show('charts')) && (
+        <div className={`rounded-xl border px-4 py-6 text-center text-sm ${error ? 'border-rose-100 bg-rose-50 text-rose-700' : 'border-line bg-white text-muted'}`}>
+          {error ? <>تعذّر تحميل أرقام الرئيسية: {error}</> : 'جارٍ تحميل الأرقام…'}
+        </div>
+      )}
+
+      {d && layout.show('stats') && <>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard label="مبيعات الشهر" value={fmt(d.monthSales)} tone="indigo" icon={<BarChart3 size={24} />} onClick={() => navigate('/reports')} />
         <StatCard label="تحصيلات اليوم" value={fmt(d.todayCollections)} tone="emerald" icon={<Wallet size={24} />} onClick={() => navigate('/treasury')} />
         <StatCard label="مصروفات اليوم" value={fmt(d.todayExpenses)} tone="rose" icon={<Wallet size={24} />} onClick={() => navigate('/treasury')} />
@@ -69,8 +121,9 @@ export default function Dashboard() {
         <StatCard label="أوامر شراء قيد الانتظار" value={d.pendingPurchases} suffix="طلب" tone="slate" icon={<ShoppingCart size={24} />} onClick={() => navigate('/suppliers?tab=orders')} />
       </div>
       <p className="-mt-3 text-xs text-muted">المبالغ بالريال العماني (ر.ع)</p>
+      </>}
 
-      <div className="grid grid-cols-[1.45fr_1fr] gap-5">
+      {d && layout.show('latest') && <div className="grid grid-cols-1 lg:grid-cols-[1.45fr_1fr] gap-5">
         <Panel title="آخر الفواتير" actions={<button className="flex items-center text-sm font-semibold text-accent hover:underline" onClick={() => navigate('/sales?tab=invoices')}>عرض الكل <ChevronLeft size={16} /></button>}>
           <Table head={['رقم الفاتورة', 'العميل', 'المبلغ', 'الحالة']} empty="لا توجد فواتير بعد">
             {d.latestInvoices.map((inv) => (
@@ -96,9 +149,9 @@ export default function Dashboard() {
             ))}
           </div>
         </Panel>
-      </div>
+      </div>}
 
-      <div className="grid grid-cols-[1.45fr_1fr] gap-5">
+      {d && layout.show('charts') && <div className="grid grid-cols-1 lg:grid-cols-[1.45fr_1fr] gap-5">
         <Panel title="حركة اليوم">
           <div className="h-56" dir="ltr">
             <ResponsiveContainer>
@@ -151,7 +204,7 @@ export default function Dashboard() {
             </ul>
           </div>
         </Panel>
-      </div>
+      </div>}
     </div>
   )
 }

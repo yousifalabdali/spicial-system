@@ -10,3 +10,4 @@ dist-server/
 data/
 .env
 .env.local
+data-pg/

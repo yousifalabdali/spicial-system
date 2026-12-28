@@ -17,6 +17,7 @@ export interface Product {
   unit: string
   cost: number
   price: number
+  wholesale_price: number // 0 = none set, the normal price is used for wholesale sales
   qty: number
   min_qty: number
   created_at: string
@@ -78,6 +79,7 @@ export interface Invoice {
 
 export interface InvoiceWithItems extends Invoice {
   items: InvoiceItem[]
+  customer_phone: string | null
 }
 
 export interface NewInvoice {
@@ -87,6 +89,15 @@ export interface NewInvoice {
   discount: number
   paid: number
   payment_method: PaymentMethod
+  due_date: string | null
+  notes: string | null
+}
+
+export interface InvoiceUpdate {
+  customer_id: number | null
+  channel: Channel
+  items: { product_id: number | null; name?: string; qty: number; price: number }[]
+  discount: number
   due_date: string | null
   notes: string | null
 }
@@ -170,6 +181,8 @@ export interface Settings {
   label_show_price: boolean
   scan_auto_print: boolean // print a label as soon as a product is scanned (outside the POS)
   receipt_show_images: boolean // product photos next to each line on printed invoices
+  low_stock_email_enabled: boolean // email when a product reaches its minimum
+  low_stock_email: string // recipients, comma separated
 }
 
 export interface DashboardData {

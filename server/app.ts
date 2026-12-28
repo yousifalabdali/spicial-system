@@ -7,6 +7,7 @@
 //   APP_TIMEZONE   shop time zone for dates (default Asia/Muscat).
 //   TRUST_PROXY=1  behind a proxy/load balancer (automatic on Vercel).
 //   SEED_DEMO=1    fill an empty database with demo data.
+import { gzipSync } from 'node:zlib'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -14,10 +15,14 @@ import { openDb } from '../electron/db'
 import { seedIfEmpty } from '../electron/db/seed'
 import { createSession, deleteSession, hasUsers, sessionUser } from '../electron/db/users'
 import { AuthError, dispatch, type Ctx } from '../electron/api'
+import { notifyLowStock } from '../electron/lowStockMail'
 
 const ON_VERCEL = !!process.env.VERCEL
 const TRUST_PROXY = ON_VERCEL || process.env.TRUST_PROXY === '1'
 const MAX_BODY = 4_000_000 // restoring a backup with product photos can be a few MB (Vercel's own limit is 4.5 MB)
+
+/** Calls that only read, so stock can't have changed. */
+const READ_ONLY = /^(get|list|auth|dashboard|salesReport|lowStock|treasuryBalance|export|invoiceHtml|labelHtml|emailStatus|sendTestEmail|login|logout|changePassword)/
 
 let SETUP_CODE: string | null = process.env.SETUP_CODE?.trim() || null
 let started: Promise<void> | null = null
@@ -70,11 +75,22 @@ const isHttps = (req: IncomingMessage) => (TRUST_PROXY && req.headers['x-forward
 const clientIp = (req: IncomingMessage) =>
   (TRUST_PROXY && String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim()) || req.socket.remoteAddress || '?'
 
+/** Gzip what is worth it (product lists, reports, backups shrink 5-10x), when the browser accepts it. */
+export function sendCompressed(res: ServerResponse, data: string | Buffer) {
+  const buf = typeof data === 'string' ? Buffer.from(data) : data
+  res.setHeader('Vary', 'Accept-Encoding')
+  if (buf.length > 1024 && /\bgzip\b/.test(String(res.req?.headers['accept-encoding'] ?? ''))) {
+    res.setHeader('Content-Encoding', 'gzip')
+    return res.end(gzipSync(buf, { level: 6 }))
+  }
+  res.end(buf)
+}
+
 export function sendJson(res: ServerResponse, status: number, body: unknown) {
   res.statusCode = status
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
   res.setHeader('Cache-Control', 'no-store')
-  res.end(JSON.stringify(body))
+  sendCompressed(res, JSON.stringify(body))
 }
 
 /** The request body as parsed JSON. Vercel has already parsed it into req.body; plain Node has not. */
@@ -136,6 +152,12 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, name:
   const slow = setTimeout(() => console.warn(`[api:${name}] still running after 15s (database not answering?)`), 15_000)
   try {
     const data = await dispatch(name, args, ctx)
+    // Anything that may have changed stock: email newly low products. On Vercel the function freezes
+    // after replying, so wait there; elsewhere reply first.
+    if (!READ_ONLY.test(name)) {
+      const mail = notifyLowStock().catch((e) => console.error('[low-stock email]', e))
+      if (ON_VERCEL) await mail
+    }
     if (cookies.length) res.setHeader('Set-Cookie', cookies)
     sendJson(res, 200, { ok: true, data })
   } catch (err) {
